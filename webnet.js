@@ -1,7 +1,7 @@
 // A browser host runs the same room engine as the Wi-Fi host.
 const webLobby=(()=>{
  let peer,channel,owned='',sequence=0
- const waiting=new Map(),prefix='freeworld-sm-19-'
+ const waiting=new Map(),prefix='freeworld-sm-21-'
  function connect(code,hosting){
   return new Promise((resolve,reject)=>{
    peer?.destroy()

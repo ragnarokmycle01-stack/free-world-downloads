@@ -68,7 +68,7 @@ const Battle=(()=>{
  }
 
  const weapons=[
- ['Fists',reach,1,425,.58],['Pulse hammer',reach,3,1030,-1],['Prism disc',reach,2,760,.88],
+ ['Signature',reach,2,475,.58],['Pulse hammer',reach,3,1030,-1],['Prism disc',reach,2,760,.88],
  ['Plasma gun',reach,2,475,.987],['Magic wand',reach,3,1050,.935],['Power sword',reach,3,735,.25]]
  const dist=(a,b)=>Math.hypot(a.x-b.x,a.z-b.z)
  const onFloor=p=>p.area===zone&&Math.hypot(p.x-x,p.z-z)<=radius
@@ -155,7 +155,7 @@ function advanceRound(p,b,time){
  if(b.cmd==='quitRound'){exitRound(p);return ''}
  if(b.cmd==='inviteRound'){
   const q=seats.get(b.friend)
-  if(![3,4,5].includes(b.game)||!q||q===p||!p.active||!q.active||!q.hp||!p.hp||q.partner!=null||p.partner!=null||r||q.round)return 'Player unavailable • try again'
+  if(![3,4,5].includes(b.game)||!q||q===p||q.inside!=null||!p.active||!q.active||!q.hp||!p.hp||q.partner!=null||p.partner!=null||r||q.round)return 'Player unavailable • try again'
   p.round=q.round={key:++roundId,game:b.game,players:[p.hero,q.hero],phase:'waiting',until:time+25000,score:[0,0]}
   return ''
  }
@@ -184,7 +184,57 @@ function advanceRound(p,b,time){
  return ''
 }
 
-function drop(p){exitRound(p);unlink(p);seats.delete(p.hero)}
+const houses=new Map()
+function abandon(p){
+ houses.delete(p.hero)
+ for(const q of seats.values()){
+  if(q.inside===p.hero){delete q.inside;delete q.indoorPose}
+  if(q.invitation?.host===p.hero)delete q.invitation
+ }
+ delete p.inside;delete p.indoorPose;delete p.invitation
+}
+function designOf(d){
+ if(!d||!Array.isArray(d.items)||d.items.length>40||!Number.isInteger(d.lot)||d.lot<0||d.lot>5)return null
+ const range=(n,max)=>Number.isInteger(n)&&n>=0&&n<=max
+ if(!range(d.paint,4)||!range(d.floor,3)||!range(d.level,2))return null
+ const items=[]
+ for(const o of d.items){
+  if(!o||!range(o.type,9)||!range(o.rot,3)||!Number.isFinite(o.x)||!Number.isFinite(o.z)||Math.max(Math.abs(o.x),Math.abs(o.z))>8)return null
+  items.push({type:o.type,rot:o.rot,x:o.x,z:o.z,on:o.on===true})
+ }
+ return {lot:d.lot,paint:d.paint,floor:d.floor,level:d.level,items}
+}
+function visitCommand(p,b){
+ if(p.invitation?.expires<now())delete p.invitation
+ if(!p.active||!p.hp||b.cmd==='leaveHome'){abandon(p);return ''}
+ const free=q=>q?.active&&q.hp&&q.partner==null&&q.car<0&&!q.round&&!Battle.onFloor(q)
+ if(b.cmd==='openHome'){
+  const house=designOf(b.design)
+  if(!house||!free(p)||p.inside!=null&&p.inside!==p.hero)return 'Cannot open this house now'
+  houses.set(p.hero,house);p.inside=p.hero
+ }
+ if(b.cmd==='inviteHome'){
+  const q=seats.get(b.friend)
+  if(p.inside!==p.hero||!free(q)||q.inside!=null||q.invitation)return 'Friend unavailable'
+  q.invitation={host:p.hero,expires:now()+30000}
+ }
+ if(b.cmd==='declineHome')delete p.invitation
+ if(b.cmd==='acceptHome'){
+  if(!p.invitation||p.invitation.host!==b.host||!houses.has(b.host)||!free(p)||p.inside!=null)return 'Invitation expired'
+  p.inside=b.host;delete p.invitation
+ }
+ if(b.cmd==='switchTV'){
+  const tv=houses.get(p.inside)?.items[b.index]
+  if(tv?.type===9)tv.on=!tv.on
+ }
+ if(p.inside!=null&&b.cmd==='sync'&&b.pose){
+  const {x,z,r,state}=b.pose
+  p.indoorPose={x:num(x,9),z:num(z,8),r:num(r,10),state:['sit','sleep'].includes(state)?state:''}
+ }
+ return ''
+}
+
+function drop(p){abandon(p);exitRound(p);unlink(p);seats.delete(p.hero)}
 function clean(){
  for(const [k,v] of crowd)if(v.until<=now())crowd.delete(k)
  for(const [k,v] of supers)if(v<=now())supers.delete(k)
@@ -278,6 +328,8 @@ function update(b){
  p.ball19=p.round?.phase==='running'&&Array.isArray(b.ball19)&&b.ball19.length===3?b.ball19.map(v=>num(v,50)):null
  p.active=!!b.active;p.area=String(b.area||'').slice(0,50)
  for(let k of ['x','z','rot','alt','stride','strike','event','tool','wave'])p[k]=num(b[k],k==='event'?1e12:10000)
+ p.tool=0
+ p.pet=Number.isInteger(b.pet)&&b.pet>=0&&b.pet<=40?b.pet:null
  const car=Number.isInteger(b.car)&&b.car>=0&&b.car<40?b.car:-1
  if(car>=0&&[...seats.values()].some(q=>q!==p&&q.area===p.area&&q.car===car)){p.car=-1;error='That car has a driver'}
  else p.car=car
@@ -296,12 +348,13 @@ function update(b){
  }else{other.ask=p.hero;other.until=now()+12000}
  }
  if(p.round&&(!p.active||!p.hp))exitRound(p)
- error=advanceRound(p,b,time)||error
+ error=visitCommand(p,b)||error
+ if(p.inside==null)error=advanceRound(p,b,time)||error
  if(cmd==='focus'||cmd==='super'||cmd==='npcHit'||cmd==='claim')progress.set(id+'|'+p.hero,{shards:p.shards,focusUntil:p.focusUntil})
  const q=seats.get(p.partner)
  if(q&&(!p.active||!q.active||p.area!==q.area||p.car>=0||q.car>=0||dist(p,q)>7))unlink(p)
  }
- return {crowd:p?.active?[...crowd.values()].filter(o=>o.area===p.area):[],messages:p?.active?messages.filter(m=>m.n>(Number(b.after)||0)):[],mine:p?.hero??null,error,serverTime:now(),timers,players:[...seats.values()].map(({id,last,until,...v})=>v),vehicles:[...vehicles.values()]}
+ return {house:houses.get(p?.inside),crowd:p?.active?[...crowd.values()].filter(o=>o.area===p.area):[],messages:p?.active?messages.filter(m=>m.n>(Number(b.after)||0)):[],mine:p?.hero??null,error,serverTime:now(),timers,players:[...seats.values()].map(({id,last,until,...v})=>v),vehicles:[...vehicles.values()]}
 }
 return {update,seats,clean}
 }
